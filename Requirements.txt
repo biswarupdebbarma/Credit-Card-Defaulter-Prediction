@@ -1,0 +1,11 @@
+ipykernel
+pandas
+numpy
+seaborn
+matplotlib
+scikit-learn
+statsmodels
+catboost
+lightgbm
+svm
+standardscaler
