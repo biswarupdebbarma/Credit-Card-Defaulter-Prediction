@@ -60,8 +60,17 @@ def load_model(model_path):
 
 
 def get_features(model):
+	"""Return named features, or generated names for models without a feature schema."""
+	if model is None:
+		return None
 	names = getattr(model, "feature_names_in_", None)
-	return [str(name) for name in names] if names is not None else None
+	if names is not None:
+		return [str(name) for name in names]
+
+	feature_count = getattr(model, "n_features_in_", None)
+	if feature_count is not None:
+		return [f"Feature_{index + 1}" for index in range(int(feature_count))]
+	return None
 
 
 def good_probability(model, frame):
