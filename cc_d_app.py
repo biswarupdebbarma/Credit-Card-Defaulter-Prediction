@@ -37,9 +37,15 @@ st.markdown(
 
 
 def find_models():
-	"""List serialized model files stored alongside this app."""
+	"""List serialized model files stored beside the app or in its models folder."""
 	folder = Path(__file__).resolve().parent
-	files = [path for suffix in ("*.joblib", "*.pkl", "*.pickle") for path in folder.glob(suffix)]
+	model_folders = [folder, folder / "models"]
+	files = [
+		path
+		for model_folder in model_folders
+		for suffix in ("*.joblib", "*.pkl", "*.pickle")
+		for path in model_folder.glob(suffix)
+	]
 	return sorted(set(files), key=lambda path: path.name.lower())
 
 
@@ -104,8 +110,11 @@ if model_files:
 	except Exception as error:
 		st.sidebar.error(f"Could not load model: {error}")
 else:
-	st.sidebar.warning("No model artifact found beside this app.")
-	st.sidebar.caption("Place a trusted .joblib, .pkl, or .pickle model file in this folder.")
+	st.sidebar.warning("No model artifact found beside this app or in its models folder.")
+	st.sidebar.caption(
+		"Include a trusted .joblib, .pkl, or .pickle model file beside this app "
+		"or in its models folder."
+	)
 st.sidebar.markdown("---")
 st.sidebar.caption("The model and input data must use the same feature schema.")
 
@@ -203,4 +212,4 @@ with about_tab:
 	columns[0].markdown("**🔎 Individual assessment**\n\nReview a single applicant using the model's named features.")
 	columns[1].markdown("**⚡ Portfolio-ready**\n\nScore CSV files and download the predictions for further review.")
 	columns[2].markdown("**🛡️ Human oversight**\n\nPredictions support analysis and do not replace fair-lending checks or a complete credit decision.")
-	st.caption("Expected model files: .joblib, .pkl, or .pickle in the same folder as this app.")
+	st.caption("Expected model files: .joblib, .pkl, or .pickle beside this app or in its models folder.")
