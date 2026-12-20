@@ -101,9 +101,8 @@ st.sidebar.markdown("### ⚙️ Model setup")
 model_files = find_models()
 model = None
 if model_files:
-	selected_file = st.sidebar.selectbox(
-		"Choose a saved model", model_files, format_func=lambda path: path.name
-	)
+	selected_file = model_files[0]
+	st.sidebar.caption(f"Auto-selected model · {selected_file.name}")
 	try:
 		model = load_model(str(selected_file))
 		st.sidebar.success(f"Ready · {selected_file.name}")
