@@ -5,6 +5,7 @@ Place a trusted .joblib/.pkl model file alongside this script (or select one in
 the sidebar). The model should accept a pandas DataFrame at predict time.
 """
 
+import __main__
 from pathlib import Path
 import pickle
 
@@ -12,6 +13,10 @@ import joblib
 import pandas as pd
 import streamlit as st
 
+from features import RAW_FEATURES, TaiwanCreditFeatureEngineer
+
+
+setattr(__main__, "TaiwanCreditFeatureEngineer", TaiwanCreditFeatureEngineer)
 
 APP_DIR = Path(__file__).resolve().parent
 MODEL_EXTENSIONS = {".joblib", ".pkl", ".pickle"}
@@ -23,12 +28,19 @@ def load_model(path, modified_time):
 	del modified_time  # Included in the cache key so replacing a model reloads it.
 	model_path = Path(path)
 	if model_path.suffix.lower() == ".joblib":
-		return joblib.load(model_path)
-	with model_path.open("rb") as model_file:
-		return pickle.load(model_file)
+		artifact = joblib.load(model_path)
+	else:
+		with model_path.open("rb") as model_file:
+			artifact = pickle.load(model_file)
+	if isinstance(artifact, dict) and "pipeline" in artifact:
+		return artifact["pipeline"]
+	return artifact
 
 
 def feature_columns(model):
+	steps = getattr(model, "steps", [])
+	if steps and isinstance(steps[0][1], TaiwanCreditFeatureEngineer):
+		return list(RAW_FEATURES)
 	names = getattr(model, "feature_names_in_", None)
 	if names is not None:
 		return [str(name) for name in names]
