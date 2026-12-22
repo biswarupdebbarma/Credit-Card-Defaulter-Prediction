@@ -1,195 +1,176 @@
-"""Streamlit interface for individual and batch credit-risk predictions.
+"""Streamlit interface for exploring and testing a credit-risk classifier."""
 
-Run with: streamlit run cc_d_app.py
-Place a trusted .joblib/.pkl model file alongside this script (or select one in
-the sidebar). The model should accept a pandas DataFrame at predict time.
-"""
+import io
 
-import __main__
-from pathlib import Path
-import pickle
-
-import joblib
 import pandas as pd
 import streamlit as st
-
-from features import RAW_FEATURES, TaiwanCreditFeatureEngineer
-
-
-setattr(__main__, "TaiwanCreditFeatureEngineer", TaiwanCreditFeatureEngineer)
-
-APP_DIR = Path(__file__).resolve().parent
-MODEL_EXTENSIONS = {".joblib", ".pkl", ".pickle"}
-
-
-@st.cache_resource(show_spinner="Loading model...")
-def load_model(path, modified_time):
-	"""Load a local model. Only load model files from trusted sources."""
-	del modified_time  # Included in the cache key so replacing a model reloads it.
-	model_path = Path(path)
-	if model_path.suffix.lower() == ".joblib":
-		artifact = joblib.load(model_path)
-	else:
-		with model_path.open("rb") as model_file:
-			artifact = pickle.load(model_file)
-	if isinstance(artifact, dict) and "pipeline" in artifact:
-		return artifact["pipeline"]
-	return artifact
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 
-def feature_columns(model):
-	steps = getattr(model, "steps", [])
-	if steps and isinstance(steps[0][1], TaiwanCreditFeatureEngineer):
-		return list(RAW_FEATURES)
-	names = getattr(model, "feature_names_in_", None)
-	if names is not None:
-		return [str(name) for name in names]
-	# Also support a Pipeline whose final estimator retains the input columns.
-	for step in reversed(getattr(model, "steps", [])):
-		names = getattr(step[1], "feature_names_in_", None)
-		if names is not None:
-			return [str(name) for name in names]
-	return []
-
-
-def prediction_frame(model, frame, columns):
-	if columns:
-		missing = [column for column in columns if column not in frame.columns]
-		if missing:
-			raise ValueError("Missing required model feature(s): " + ", ".join(missing))
-		frame = frame.loc[:, columns]
-	return model.predict(frame)
-
-
-def positive_class_probability(model, frame):
-	if not hasattr(model, "predict_proba"):
-		return None
-	probabilities = model.predict_proba(frame)
-	if probabilities.ndim != 2 or probabilities.shape[1] == 0:
-		return None
-	classes = list(getattr(model, "classes_", []))
-	# Prefer the conventional positive/approved-risk class when identifiable;
-	# otherwise show the probability of the final class.
-	positive_index = len(classes) - 1 if classes else probabilities.shape[1] - 1
-	for candidate in (1, "1", "Yes", "yes", "Bad", "bad", "Default", "default"):
-		if candidate in classes:
-			positive_index = classes.index(candidate)
-			break
-	return probabilities[:, positive_index]
-
-
-st.set_page_config(page_title="Credit Customer Prediction", page_icon="💳", layout="wide")
-st.title("Credit Customer Prediction")
-st.write("Predict a single customer or score a CSV file with the trained model.")
-
-model_files = sorted(
-	[path for path in APP_DIR.iterdir() if path.is_file() and path.suffix.lower() in MODEL_EXTENSIONS],
-	key=lambda path: path.name.lower(),
+st.set_page_config(page_title="Credit Model Explorer", page_icon="📊", layout="wide")
+st.title("Credit Model Explorer")
+st.caption("Train and review a classification model using your own tabular data.")
+st.warning(
+	"Model outputs are estimates for review only. They are not credit decisions; "
+	"validate performance and fairness, and use qualified human review before any action."
 )
-with st.sidebar:
-	st.header("Model")
-	if not model_files:
-		st.warning("No .joblib or .pkl model was found beside this app.")
-		st.caption("Add your trained model file to this folder, then refresh the app.")
-		st.stop()
-	selected_model = st.selectbox("Choose a model", model_files, format_func=lambda path: path.name)
 
-try:
-	model = load_model(str(selected_model), selected_model.stat().st_mtime)
-except Exception as exc:
-	st.error(f"Could not load the selected model: {exc}")
-	st.stop()
 
-columns = feature_columns(model)
-if not columns:
-	st.warning(
-		"The model does not expose its training feature names. Upload a CSV whose columns "
-		"match the model's expected inputs; individual prediction requires a model trained "
-		"with named DataFrame columns."
+def load_csv(upload):
+	"""Read an uploaded CSV, with a helpful message for common file errors."""
+	try:
+		return pd.read_csv(upload)
+	except Exception as exc:
+		st.error(f"Could not read the CSV: {exc}")
+		return None
+
+
+def build_pipeline(features, model_name):
+	numeric_features = features.select_dtypes(include="number").columns.tolist()
+	categorical_features = [name for name in features.columns if name not in numeric_features]
+
+	numeric_pipeline = Pipeline(
+		[("imputer", SimpleImputer(strategy="median")), ("scale", StandardScaler())]
+	)
+	categorical_pipeline = Pipeline(
+		[
+			("imputer", SimpleImputer(strategy="most_frequent")),
+			("encode", OneHotEncoder(handle_unknown="ignore")),
+		]
+	)
+	preprocess = ColumnTransformer(
+		[
+			("numeric", numeric_pipeline, numeric_features),
+			("categorical", categorical_pipeline, categorical_features),
+		]
 	)
 
-individual_tab, batch_tab = st.tabs(["Individual customer", "Upload CSV"])
-
-with individual_tab:
-	st.subheader("Enter customer details")
-	if columns:
-		type_source = st.file_uploader(
-			"Optional example data (used to infer field types)",
-			type=["csv"],
-			key="individual_schema_csv",
-			help="Upload a representative CSV with the model's input columns. No rows are scored.",
+	if model_name == "Logistic regression":
+		estimator = LogisticRegression(max_iter=1000, class_weight="balanced")
+	else:
+		estimator = RandomForestClassifier(
+			n_estimators=250, class_weight="balanced", random_state=42, n_jobs=-1
 		)
-		example = None
-		if type_source is not None:
-			try:
-				example = pd.read_csv(type_source)
-			except Exception as exc:
-				st.error(f"Could not read example CSV: {exc}")
+	return Pipeline([("preprocess", preprocess), ("classifier", estimator)])
 
-		values = {}
-		with st.form("individual_prediction_form"):
-			for column in columns:
-				series = example[column] if example is not None and column in example.columns else None
-				if series is not None and (pd.api.types.is_object_dtype(series) or pd.api.types.is_categorical_dtype(series) or pd.api.types.is_bool_dtype(series)):
-					choices = [value for value in series.dropna().unique().tolist()]
-					if choices:
-						values[column] = st.selectbox(column, choices)
-					else:
-						values[column] = st.text_input(column)
-				elif series is not None or not column:
-					numeric_values = pd.to_numeric(series, errors="coerce").dropna() if series is not None else pd.Series(dtype=float)
-					default = float(numeric_values.median()) if not numeric_values.empty else 0.0
-					values[column] = st.number_input(column, value=default)
-				else:
-					# Most scikit-learn models expect numeric inputs. A sample CSV
-					# can be provided above to identify categorical fields.
-					values[column] = st.number_input(column, value=0.0)
-			submitted = st.form_submit_button("Predict customer")
 
-		if submitted:
-			try:
-				row = pd.DataFrame([values], columns=columns)
-				result = prediction_frame(model, row, columns)
-				st.success(f"Predicted class: **{result[0]}**")
-				probability = positive_class_probability(model, row)
-				if probability is not None:
-					st.metric("Probability for the positive/last class", f"{probability[0]:.1%}")
-			except Exception as exc:
-				st.error(f"Prediction failed: {exc}")
+with st.sidebar:
+	st.header("1. Training data")
+	training_file = st.file_uploader("Upload a labeled CSV", type=["csv"], key="training")
 
-with batch_tab:
-	st.subheader("Score customers from a CSV file")
-	st.write("Upload a CSV with one customer per row and the same input columns used to train the model.")
-	if columns:
-		sample = pd.DataFrame([{column: "" for column in columns}])
-		st.download_button(
-			"Download sample CSV format",
-			data=sample.to_csv(index=False).encode("utf-8"),
-			file_name="customer_upload_template.csv",
-			mime="text/csv",
+if training_file is None:
+	st.info("Upload a CSV with a label column to get started.")
+	st.stop()
+
+data = load_csv(training_file)
+if data is None or data.empty:
+	st.stop()
+if len(data.columns) < 2:
+	st.error("The CSV needs at least one feature column and one target column.")
+	st.stop()
+
+st.subheader("Data preview")
+st.write(f"{len(data):,} rows · {len(data.columns):,} columns")
+st.dataframe(data.head(10), use_container_width=True)
+
+with st.sidebar:
+	st.header("2. Configure model")
+	target = st.selectbox("Target / label column", data.columns.tolist())
+	model_name = st.selectbox("Classifier", ["Logistic regression", "Random forest"])
+	test_size = st.slider("Test set (%)", min_value=10, max_value=40, value=20) / 100
+
+features = data.drop(columns=[target])
+valid_rows = data[target].notna()
+features = features.loc[valid_rows].copy()
+labels = data.loc[valid_rows, target].astype(str)
+
+if features.shape[1] == 0:
+	st.error("Select a target while leaving at least one feature column.")
+	st.stop()
+if labels.nunique() < 2:
+	st.error("The selected target must contain at least two classes.")
+	st.stop()
+if len(labels) < 5:
+	st.error("At least five labeled rows are required for a train/test split.")
+	st.stop()
+
+st.subheader("Target distribution")
+st.bar_chart(labels.value_counts().rename("Rows"))
+
+if st.button("Train and evaluate", type="primary"):
+	counts = labels.value_counts()
+	stratify = labels if counts.min() >= 2 else None
+	try:
+		x_train, x_test, y_train, y_test = train_test_split(
+			features,
+			labels,
+			test_size=test_size,
+			random_state=42,
+			stratify=stratify,
 		)
-		st.caption("The template contains the required column names. Replace blank values with customer data.")
+		model = build_pipeline(x_train, model_name)
+		model.fit(x_train, y_train)
+		predictions = model.predict(x_test)
+		st.session_state["credit_model"] = model
+		st.session_state["credit_features"] = features.columns.tolist()
+		st.session_state["credit_target"] = target
+		st.session_state["credit_classes"] = sorted(labels.unique().tolist())
 
-	uploaded_file = st.file_uploader("Choose customer CSV", type=["csv"], key="batch_csv")
-	if uploaded_file is not None:
-		try:
-			customers = pd.read_csv(uploaded_file)
-			if customers.empty:
-				st.error("The uploaded CSV has no customer rows.")
+		st.subheader("Held-out test results")
+		metric_cols = st.columns(4)
+		metric_cols[0].metric("Accuracy", f"{accuracy_score(y_test, predictions):.3f}")
+		metric_cols[1].metric(
+			"Precision (weighted)",
+			f"{precision_score(y_test, predictions, average='weighted', zero_division=0):.3f}",
+		)
+		metric_cols[2].metric(
+			"Recall (weighted)",
+			f"{recall_score(y_test, predictions, average='weighted', zero_division=0):.3f}",
+		)
+		metric_cols[3].metric(
+			"F1 (weighted)",
+			f"{f1_score(y_test, predictions, average='weighted', zero_division=0):.3f}",
+		)
+		st.caption("These aggregate metrics do not establish fairness or suitability for deployment.")
+	except Exception as exc:
+		st.error(f"Model training failed: {exc}")
+
+
+if "credit_model" in st.session_state:
+	st.divider()
+	st.subheader("3. Review estimates for new records")
+	st.caption(f"Expected input columns are based on the training data (target: {st.session_state['credit_target']}).")
+	prediction_file = st.file_uploader("Upload an unlabeled CSV", type=["csv"], key="prediction")
+	if prediction_file is not None:
+		incoming = load_csv(prediction_file)
+		if incoming is not None:
+			expected = st.session_state["credit_features"]
+			missing = [column for column in expected if column not in incoming.columns]
+			if missing:
+				st.error("Missing required feature columns: " + ", ".join(map(str, missing)))
 			else:
-				scored = customers.copy()
-				predictions = prediction_frame(model, customers, columns)
-				scored["prediction"] = predictions
-				probabilities = positive_class_probability(model, customers.loc[:, columns] if columns else customers)
-				if probabilities is not None:
-					scored["positive_class_probability"] = probabilities
-				st.success(f"Scored {len(scored):,} customer(s).")
-				st.dataframe(scored.head(100), use_container_width=True)
-				st.download_button(
-					"Download predictions CSV",
-					data=scored.to_csv(index=False).encode("utf-8"),
-					file_name="customer_predictions.csv",
-					mime="text/csv",
-				)
-		except Exception as exc:
-			st.error(f"Could not score this CSV: {exc}")
+				model = st.session_state["credit_model"]
+				prepared = incoming.reindex(columns=expected)
+				try:
+					result = incoming.copy()
+					result["Model estimate"] = model.predict(prepared)
+					if hasattr(model, "predict_proba"):
+						probabilities = model.predict_proba(prepared)
+						result["Estimate confidence"] = probabilities.max(axis=1)
+					st.dataframe(result.head(20), use_container_width=True)
+					csv_bytes = result.to_csv(index=False).encode("utf-8")
+					st.download_button(
+						"Download estimates as CSV",
+						data=csv_bytes,
+						file_name="model_estimates.csv",
+						mime="text/csv",
+					)
+				except Exception as exc:
+					st.error(f"Could not generate estimates: {exc}")
