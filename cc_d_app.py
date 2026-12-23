@@ -1,128 +1,209 @@
-import streamlit as st
-import pandas as pd
-import joblib
+"""Streamlit dashboard for single and bulk credit-default predictions.
+
+Provide a trained scikit-learn-compatible model as ``model.joblib`` beside
+this app, or set ``CREDIT_MODEL_PATH`` to its location.
+"""
+
+import os
 from pathlib import Path
 
-# Import custom transformers so joblib can unpickle the pipeline
-from src.transformers import TaiwanCreditFeatureEngineer, CategoricalCaster
+import joblib
+import numpy as np
+import pandas as pd
+import streamlit as st
 
-st.set_page_config(page_title="Credit Card Default Predictor", page_icon="💳", layout="wide")
 
-# Load model and threshold once using caching
-@st.cache_resource
-def load_artifact():
-    model_path = Path("models/credit_default_model.pkl")
-    return joblib.load(model_path)
+st.set_page_config(page_title="CreditWise | Default Risk", page_icon="💳", layout="wide")
 
-artifact = load_artifact()
-model = artifact["model"]
-default_threshold = artifact.get("threshold", 0.50)
+DEFAULT_FEATURES = [
+	"LIMIT_BAL", "SEX", "EDUCATION", "MARRIAGE", "AGE",
+	"PAY_0", "PAY_2", "PAY_3", "PAY_4", "PAY_5", "PAY_6",
+	"BILL_AMT1", "BILL_AMT2", "BILL_AMT3", "BILL_AMT4", "BILL_AMT5", "BILL_AMT6",
+	"PAY_AMT1", "PAY_AMT2", "PAY_AMT3", "PAY_AMT4", "PAY_AMT5", "PAY_AMT6",
+]
 
-st.title("💳 Credit Card Defaulter Prediction")
-st.write("Assess default risk using customer demographics, credit limit, repayment history, and billing statements.")
-
-# Sidebar for threshold adjustment
-st.sidebar.header("Model Settings")
-threshold = st.sidebar.slider(
-    "Classification Probability Threshold",
-    min_value=0.05,
-    max_value=0.95,
-    value=float(default_threshold),
-    step=0.01,
-    help="Lower thresholds increase Recall (catch more defaulters) at the cost of more false alarms."
+st.markdown(
+	"""
+	<style>
+	.stApp { background: linear-gradient(135deg,#f5f8fc,#edf3fa); }
+	[data-testid="stSidebar"] { background:#10243a; }
+	[data-testid="stSidebar"] * { color:#eef5ff; }
+	.hero { padding:1.5rem 1.8rem; border-radius:20px; color:white;
+	  background:linear-gradient(115deg,#10243a,#176b87); margin-bottom:1.2rem; }
+	.hero h1 { margin:0 0 .35rem; font-size:2rem; }
+	.hero p { margin:0; opacity:.88; }
+	div[data-testid="stMetric"] { background:white; padding:1rem;
+	  border:1px solid #e3eaf2; border-radius:14px; }
+	</style>
+	""",
+	unsafe_allow_html=True,
 )
 
-tab1, tab2 = st.tabs(["Single Customer Assessment", "Batch Prediction (CSV)"])
 
-# --- TAB 1: SINGLE CUSTOMER ---
-with tab1:
-    with st.form("customer_form"):
-        st.subheader("1. Customer Profile & Credit Limit")
-        col1, col2, col3, col4, col5 = st.columns(5)
-        
-        limit_bal = col1.number_input("Credit Limit (LIMIT_BAL)", min_value=1000, value=50000, step=5000)
-        age = col2.number_input("Age", min_value=18, max_value=100, value=30)
-        
-        sex_map = {"Male (1)": 1, "Female (2)": 2}
-        sex = sex_map[col3.selectbox("Gender (SEX)", list(sex_map.keys()))]
-        
-        edu_map = {"Graduate School (1)": 1, "University (2)": 2, "High School (3)": 3, "Others (4)": 4}
-        education = edu_map[col4.selectbox("Education", list(edu_map.keys()), index=1)]
-        
-        mar_map = {"Married (1)": 1, "Single (2)": 2, "Others (3)": 3}
-        marriage = mar_map[col5.selectbox("Marital Status", list(mar_map.keys()), index=1)]
+@st.cache_resource
+def load_model(model_path):
+	path = Path(model_path).expanduser()
+	if not path.is_file():
+		return None, f"Model file not found: {path}"
+	try:
+		return joblib.load(path), None
+	except Exception as exc:
+		return None, f"Could not load model ({type(exc).__name__}): {exc}"
 
-        st.subheader("2. Repayment Status (Past 6 Months)")
-        st.caption("-2: No consumption | -1: Paid in full | 0: Revolving credit | 1–8: Months delayed")
-        pay_cols = st.columns(6)
-        pay_keys = ["PAY_0", "PAY_2", "PAY_3", "PAY_4", "PAY_5", "PAY_6"]
-        pay_labels = ["Sept (PAY_0)", "Aug (PAY_2)", "Jul (PAY_3)", "Jun (PAY_4)", "May (PAY_5)", "Apr (PAY_6)"]
-        pay_vals = {}
-        for col, key, label in zip(pay_cols, pay_keys, pay_labels):
-            pay_vals[key] = col.selectbox(label, options=[-2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8], index=2)
 
-        st.subheader("3. Bill Statement Amounts (Past 6 Months)")
-        bill_cols = st.columns(6)
-        bill_vals = {}
-        for i, col in enumerate(bill_cols, start=1):
-            bill_vals[f"BILL_AMT{i}"] = col.number_input(f"BILL_AMT{i}", value=10000.0, step=1000.0)
+def get_features(model):
+	names = getattr(model, "feature_names_in_", None)
+	if names is not None:
+		return [str(name) for name in names]
+	count = int(getattr(model, "n_features_in_", len(DEFAULT_FEATURES)))
+	if count == len(DEFAULT_FEATURES):
+		return DEFAULT_FEATURES.copy()
+	return [f"feature_{i + 1}" for i in range(count)]
 
-        st.subheader("4. Previous Payment Amounts (Past 6 Months)")
-        pamt_cols = st.columns(6)
-        pamt_vals = {}
-        for i, col in enumerate(pamt_cols, start=1):
-            pamt_vals[f"PAY_AMT{i}"] = col.number_input(f"PAY_AMT{i}", min_value=0.0, value=2000.0, step=500.0)
 
-        submitted = st.form_submit_button("Predict Default Risk", type="primary")
+def default_value(name):
+	upper = name.upper()
+	if "AGE" in upper:
+		return 35.0
+	if "LIMIT" in upper:
+		return 50000.0
+	if upper in {"SEX", "EDUCATION", "MARRIAGE"}:
+		return 1.0
+	return 0.0
 
-    if submitted:
-        input_data = {
-            "LIMIT_BAL": limit_bal,
-            "SEX": sex,
-            "EDUCATION": education,
-            "MARRIAGE": marriage,
-            "AGE": age,
-            **pay_vals,
-            **bill_vals,
-            **pamt_vals,
-        }
-        input_df = pd.DataFrame([input_data])
 
-        prob = model.predict_proba(input_df)[0, 1]
-        prediction = int(prob >= threshold)
+def positive_class_index(model):
+	classes = list(getattr(model, "classes_", []))
+	for index, label in enumerate(classes):
+		if str(label).strip().lower() in {"1", "true", "yes", "default", "bad"}:
+			return index
+	return len(classes) - 1 if classes else 1
 
-        st.divider()
-        res_col1, res_col2 = st.columns(2)
-        res_col1.metric("Default Probability", f"{prob:.2%}")
-        if prediction == 1:
-            res_col2.error(f"High Risk: Predicted **Defaulter** (Threshold: {threshold:.2f})")
-        else:
-            res_col2.success(f"Low Risk: Predicted **Non-Defaulter** (Threshold: {threshold:.2f})")
 
-# --- TAB 2: BATCH CSV UPLOAD ---
-with tab2:
-    st.write("Upload a CSV containing customer records (e.g., `sample_customers.csv`).")
-    uploaded_file = st.file_uploader("Choose a CSV file", type="csv")
+model_path = os.environ.get("CREDIT_MODEL_PATH", "model.joblib")
+model, model_error = load_model(model_path)
+features = get_features(model) if model is not None else DEFAULT_FEATURES
 
-    if uploaded_file is not None:
-        batch_df = pd.read_csv(uploaded_file)
-        st.write("Preview of uploaded data:", batch_df.head())
+with st.sidebar:
+	st.markdown("## 💳 CreditWise")
+	st.caption("Customer default-risk assessment")
+	st.markdown("---")
+	st.markdown("**Model status**")
+	if model is not None:
+		st.success(f"Ready · {Path(model_path).name}")
+	else:
+		st.warning("Model not loaded")
+		st.caption(model_error)
+	st.markdown("---")
+	st.caption("Predictions support decision-making and should not be the sole basis for a credit decision.")
 
-        # Drop target or ID columns if present before predicting
-        feature_df = batch_df.drop(columns=["ID", "Defaulter", "default.payment.next.month"], errors="ignore")
+st.markdown(
+	'<div class="hero"><h1>Credit default risk</h1>'
+	'<p>Estimate customer risk individually or score an entire portfolio from a CSV.</p></div>',
+	unsafe_allow_html=True,
+)
 
-        if st.button("Run Batch Predictions"):
-            probs = model.predict_proba(feature_df)[:, 1]
-            results_df = batch_df.copy()
-            results_df["Default_Probability"] = probs.round(4)
-            results_df["Predicted_Defaulter"] = (probs >= threshold).astype(int)
+single_tab, bulk_tab, guide_tab = st.tabs(["✦ Single customer", "⇧ Bulk CSV scoring", "ⓘ How to use"])
 
-            st.dataframe(results_df, use_container_width=True)
+with single_tab:
+	st.subheader("Customer profile")
+	st.caption("Enter numeric values for the features expected by your trained model.")
+	if model is None:
+		st.info("Add a trained model file to enable predictions. The expected path is shown in the sidebar; alternatively set `CREDIT_MODEL_PATH`.")
 
-            csv_out = results_df.to_csv(index=False).encode("utf-8")
-            st.download_button(
-                label="Download Predictions CSV",
-                data=csv_out,
-                file_name="credit_default_predictions.csv",
-                mime="text/csv",
-            )
+	values = {}
+	input_columns = st.columns(3)
+	for index, feature in enumerate(features):
+		with input_columns[index % 3]:
+			values[feature] = st.number_input(
+				feature.replace("_", " ").title(),
+				value=float(default_value(feature)),
+				key=f"single_{feature}",
+			)
+
+	if st.button("Assess default risk", type="primary", disabled=model is None, use_container_width=True):
+		try:
+			row = pd.DataFrame([[values[name] for name in features]], columns=features)
+			prediction = model.predict(row)[0]
+			labels = list(getattr(model, "classes_", []))
+			index = positive_class_index(model)
+			if labels and len(labels) > 1:
+				is_default = prediction == labels[index]
+			else:
+				is_default = str(prediction).strip().lower() in {"1", "true", "yes", "default", "bad"}
+
+			st.markdown("### Assessment")
+			result_col, probability_col = st.columns(2)
+			result_col.metric("Predicted outcome", "Higher risk · Default" if is_default else "Lower risk · No default")
+			if hasattr(model, "predict_proba"):
+				probabilities = model.predict_proba(row)
+				if probabilities.shape[1] > index:
+					risk = float(probabilities[0, index])
+					probability_col.metric("Estimated default probability", f"{risk:.1%}")
+					st.progress(min(max(risk, 0.0), 1.0))
+			else:
+				probability_col.metric("Model output", str(prediction))
+		except Exception as exc:
+			st.error(f"Prediction failed. Check that the input fields match the model: {exc}")
+
+with bulk_tab:
+	st.subheader("Score a customer portfolio")
+	st.write("Upload a CSV with one customer per row and a column for every model feature. Extra columns are preserved in results.")
+	sample = pd.DataFrame([{name: default_value(name) for name in features}])
+	st.download_button(
+		"Download sample CSV",
+		data=sample.to_csv(index=False).encode("utf-8"),
+		file_name="credit_prediction_sample.csv",
+		mime="text/csv",
+	)
+	uploaded = st.file_uploader("Choose a customer CSV", type=["csv"])
+	if uploaded is not None:
+		try:
+			data = pd.read_csv(uploaded)
+			missing = [name for name in features if name not in data.columns]
+			if missing:
+				st.error("Missing required model columns: " + ", ".join(missing))
+			elif data.empty:
+				st.warning("The uploaded CSV has no customer rows.")
+			else:
+				st.caption(f"{len(data):,} customer row(s) · {len(features)} required feature(s)")
+				st.dataframe(data.head(8), use_container_width=True)
+				if st.button("Run bulk predictions", type="primary", disabled=model is None):
+					try:
+						inputs = data.loc[:, features].copy()
+						for column in features:
+							inputs[column] = pd.to_numeric(inputs[column], errors="raise")
+						predictions = model.predict(inputs)
+						results = data.copy()
+						results["prediction"] = predictions
+						if hasattr(model, "predict_proba"):
+							probabilities = model.predict_proba(inputs)
+							index = positive_class_index(model)
+							if probabilities.shape[1] > index:
+								risk = probabilities[:, index]
+								results["default_probability"] = risk
+								results["risk_level"] = np.where(risk >= 0.5, "Higher risk", "Lower risk")
+						st.success("Scoring complete.")
+						st.dataframe(results, use_container_width=True)
+						st.download_button(
+							"Download predictions CSV",
+							data=results.to_csv(index=False).encode("utf-8"),
+							file_name="credit_predictions.csv",
+							mime="text/csv",
+						)
+					except Exception as exc:
+						st.error(f"Bulk prediction failed. Check column types and model compatibility: {exc}")
+		except Exception as exc:
+			st.error(f"Could not read the CSV: {exc}")
+
+with guide_tab:
+	st.subheader("Getting started")
+	st.markdown(
+		"""
+		1. Save a trained scikit-learn-compatible classifier as `model.joblib` beside this app, or set `CREDIT_MODEL_PATH`.
+		2. Run the app with `streamlit run cc_d_app.py`.
+		3. Use **Single customer** to enter feature values, or download the sample CSV and populate it for bulk scoring.
+
+		The model should accept a pandas DataFrame. If it has `feature_names_in_`, those names determine the input fields and order. Probability estimates appear when the model supports `predict_proba`.
+		"""
+	)
