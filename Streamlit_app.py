@@ -320,7 +320,12 @@ with tab_batch:
                 file_name="catboost_credit_predictions.csv",
                 mime="text/csv",
             )
-
+     st.download_button(
+            "⬇️ Download sample CSV template",
+            template.to_csv(index=False).encode("utf-8"),
+            file_name="credit_risk_sample.csv",
+            mime="text/csv",
+        )
 # =========================================================
 # TAB 3: MODEL FEATURE IMPORTANCE
 # =========================================================
