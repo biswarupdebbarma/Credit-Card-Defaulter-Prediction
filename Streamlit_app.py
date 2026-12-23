@@ -294,6 +294,19 @@ with tab_single:
 # =========================================================
 with tab_batch:
     st.markdown("Upload a CSV with the 23 raw columns (`AGE_CATEGORY` is generated automatically if missing).")
+
+    # Create a sample CSV from your presets so users can download it before uploading
+    sample_template = pd.DataFrame(
+        [PRESETS[k] for k in list(PRESETS.keys())[1:]]
+    )[RAW_COLUMNS]
+
+    st.download_button(
+        label="⬇️ Download sample CSV template",
+        data=sample_template.to_csv(index=False).encode("utf-8"),
+        file_name="credit_risk_sample.csv",
+        mime="text/csv",
+    )
+
     uploaded_file = st.file_uploader("Upload Customer CSV", type=["csv"])
 
     if uploaded_file is not None and model is not None:
@@ -320,12 +333,7 @@ with tab_batch:
                 file_name="catboost_credit_predictions.csv",
                 mime="text/csv",
             )
-     st.download_button(
-            "⬇️ Download sample CSV template",
-            template.to_csv(index=False).encode("utf-8"),
-            file_name="credit_risk_sample.csv",
-            mime="text/csv",
-        )
+
 # =========================================================
 # TAB 3: MODEL FEATURE IMPORTANCE
 # =========================================================
