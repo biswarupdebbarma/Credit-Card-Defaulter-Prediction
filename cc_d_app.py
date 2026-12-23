@@ -5,6 +5,7 @@ this app, or set ``CREDIT_MODEL_PATH`` to its location.
 """
 
 import os
+import pickle
 from pathlib import Path
 
 import joblib
@@ -42,14 +43,22 @@ st.markdown(
 
 @st.cache_resource
 def load_model(model_path):
-	path = Path(model_path).expanduser()
-	if not path.is_file():
-		return None, f"Model file not found: {path}"
-	try:
-		return joblib.load(path), None
-	except Exception as exc:
-		return None, f"Could not load model ({type(exc).__name__}): {exc}"
+    path = Path(model_path).expanduser()
 
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parent / path
+
+    if not path.is_file():
+        return None, f"Model file not found: {path}"
+
+    try:
+        try:
+            return joblib.load(path), None
+        except Exception:
+            with path.open("rb") as model_file:
+                return pickle.load(model_file), None
+    except Exception as exc:
+        return None, f"Could not load model ({type(exc).__name__}): {exc}"
 
 def get_features(model):
 	names = getattr(model, "feature_names_in_", None)
@@ -80,7 +89,10 @@ def positive_class_index(model):
 	return len(classes) - 1 if classes else 1
 
 
-model_path = os.environ.get("CREDIT_MODEL_PATH", "model.joblib")
+model_path = os.environ.get(
+    "CREDIT_MODEL_PATH",
+    "credit_default_model.pkl",
+)
 model, model_error = load_model(model_path)
 features = get_features(model) if model is not None else DEFAULT_FEATURES
 
