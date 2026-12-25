@@ -1,0 +1,13 @@
+ipykernel
+joblib
+pandas
+numpy
+streamlit
+seaborn
+matplotlib
+scikit-learn
+statsmodels
+catboost
+lightgbm
+svm
+standardscaler
